@@ -21,7 +21,6 @@ const posterAssets = {
 };
 
 export function resolvePoster(film) {
-  // Prefer a bundled poster because it works offline and loads immediately.
   if (film.posterAsset && posterAssets[film.posterAsset]) {
     return posterAssets[film.posterAsset];
   }

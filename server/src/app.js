@@ -10,32 +10,26 @@ import { filmQuerySchema, parse } from './validation.js';
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const posterDirectory = path.resolve(currentDirectory, '../../assets/posters');
-// Film IDs come from route parameters, so validate their length before querying.
 const idSchema = z.string().trim().min(1).max(100);
 
-// Dependency injection makes the Express app easy to test with a mock Prisma client.
 export function createApp({ prisma, corsOrigin = '*' }) {
   const app = express();
 
-  // Security and parsing middleware runs before every API route.
   app.disable('x-powered-by');
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: corsOrigin === '*' ? '*' : corsOrigin.split(',').map((value) => value.trim()) }));
   app.use(express.json({ limit: '100kb' }));
-  // Poster files are served by the backend for clients that cannot bundle them.
   app.use('/assets/posters', express.static(posterDirectory, { fallthrough: false, maxAge: '1d' }));
 
-  // Health checks verify both Express and the PostgreSQL connection.
   app.get('/api/health', asyncHandler(async (req, res) => {
     await prisma.$queryRaw`SELECT 1`;
     res.json({ status: 'ok', database: 'connected' });
   }));
 
-  // Return the published catalog with optional search/filter/pagination values.
   app.get('/api/films', asyncHandler(async (req, res) => {
     const query = parse(filmQuerySchema, req.query);
     const searchTitle = query.search ?? query.title;
-    // Prisma's where object is built only from filters supplied by the client.
+
     const where = {
       publicationStatus: 'PUBLISHED',
       ...(searchTitle ? { title: { contains: searchTitle, mode: 'insensitive' } } : {}),
@@ -43,8 +37,9 @@ export function createApp({ prisma, corsOrigin = '*' }) {
       ...(query.department ? { department: { name: { equals: query.department, mode: 'insensitive' } } } : {}),
       ...(query.genre ? { genres: { some: { genre: { name: { equals: query.genre, mode: 'insensitive' } } } } } : {}),
     };
+
     const skip = (query.page - 1) * query.limit;
-    // Fetch the requested page and its total count in one database transaction.
+
     const [items, total] = await prisma.$transaction([
       prisma.film.findMany({
         where,
@@ -67,33 +62,35 @@ export function createApp({ prisma, corsOrigin = '*' }) {
     });
   }));
 
-  // Return one published film or a safe 404 response.
   app.get('/api/films/:id', asyncHandler(async (req, res) => {
     const id = parse(idSchema, req.params.id);
     const film = await prisma.film.findFirst({
       where: { id, publicationStatus: 'PUBLISHED' },
       include: filmInclude,
     });
+
     if (!film) throw new HttpError(404, 'Film not found.');
+
     res.json({ data: serializeFilm(film, req) });
   }));
 
-  // These lookup routes populate filter menus and collection rows.
   app.get('/api/genres', asyncHandler(async (req, res) => {
     const genres = await prisma.genre.findMany({
       where: { films: { some: { film: { publicationStatus: 'PUBLISHED' } } } },
       select: { id: true, name: true, slug: true },
       orderBy: { name: 'asc' },
     });
+
     res.json({ data: genres });
   }));
 
   app.get('/api/departments', asyncHandler(async (req, res) => {
     const departments = await prisma.department.findMany({
-      where: { films: { some: { publicationStatus: 'PUBLISHED' } } },
+      where: { films: { some: { film: { publicationStatus: 'PUBLISHED' } } } },
       select: { id: true, name: true, slug: true },
       orderBy: { name: 'asc' },
     });
+
     res.json({ data: departments });
   }));
 
@@ -108,19 +105,39 @@ export function createApp({ prisma, corsOrigin = '*' }) {
         },
       },
     });
-    res.json({
-      data: collections.map((collection) => ({
-        id: collection.id,
-        slug: collection.slug,
-        title: collection.title,
-        description: collection.description,
-        films: collection.films.map(({ film }) => serializeFilm(film, req)),
-      })),
+
+    const currentYear = new Date().getFullYear();
+
+    const currentYearFilms = await prisma.film.findMany({
+      where: {
+        publicationStatus: 'PUBLISHED',
+        releaseYear: currentYear,
+      },
+      include: filmInclude,
+      orderBy: [{ releaseYear: 'desc' }, { title: 'asc' }],
     });
+
+    const collectionData = collections.map((collection) => ({
+      id: collection.id,
+      slug: collection.slug,
+      title: collection.title,
+      description: collection.description,
+      films: collection.films.map(({ film }) => serializeFilm(film, req)),
+    }));
+
+    collectionData.push({
+      id: 'new',
+      slug: 'new',
+      title: 'New this Semester',
+      description: '',
+      films: currentYearFilms.map((film) => serializeFilm(film, req)),
+    });
+
+    res.json({ data: collectionData });
   }));
 
-  // Unknown routes and thrown errors finish in these centralized handlers.
   app.use(notFound);
   app.use(errorHandler);
+
   return app;
 }

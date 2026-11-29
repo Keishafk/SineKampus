@@ -2,8 +2,8 @@ export const colors = {
   background: '#0B0F10',
   surface: '#151B1D',
   border: '#232C2F',
-  accent: '#016630',      // buttons, active chips (white text on top)
-  accentLight: '#4ADE80', // icons and small text, since #016630 is dim on dark
+  accent: '#016630',      
+  accentLight: '#4ADE80', 
   text: '#F2F5F5',
   textMuted: '#8A9A9C',
 };
